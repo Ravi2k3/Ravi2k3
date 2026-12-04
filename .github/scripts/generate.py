@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import html
 import json
 import math
@@ -24,6 +23,10 @@ LANGUAGES_QUERY: str = (
     "ownerAffiliations:OWNER, isFork:false){ nodes{ languages(first:10, "
     "orderBy:{field:SIZE, direction:DESC}){ edges{ size node{ name } } } } } } }"
 )
+STARS_QUERY: str = (
+    "query($login:String!){ user(login:$login){ repositories(first:100, "
+    "ownerAffiliations:OWNER, isFork:false){ nodes{ stargazerCount } } } }"
+)
 ACTIVITY_QUERY: str = (
     "query($login:String!){ user(login:$login){ contributionsCollection{ "
     "contributionCalendar{ totalContributions "
@@ -36,20 +39,11 @@ MAX_LANGUAGES: int = 6
 
 DESKTOP_WIDTH: int = 1200
 MOBILE_WIDTH: int = 720
-DESKTOP_ROW_TEXT_X: int = 290
-DESKTOP_ROW_CHARS: int = 70
-MOBILE_ROW_CHARS: int = 46
 MOBILE_GRAPH_WEEKS: int = 27
 
 RUN_START_SECONDS: float = 0.8
 RUN_SECONDS: float = 4.2
 INTENSITY_THRESHOLDS: Tuple[int, ...] = (5, 15, 30)
-
-HEADLINE: str = "I'm Ravi. I'm a PM who builds AI agents."
-INTRO: str = (
-    "I work at Colligence on Aikyat, an AI email and chat suite. "
-    "I wrote most of the Mail backend and client before I moved into product."
-)
 
 
 @dataclass(frozen=True)
@@ -64,14 +58,6 @@ class Theme:
 
 
 @dataclass(frozen=True)
-class Project:
-    slug: str
-    name: str
-    text: str
-    public: bool = False
-
-
-@dataclass(frozen=True)
 class LanguageStat:
     name: str
     percent: float
@@ -81,6 +67,23 @@ class LanguageStat:
 class Activity:
     total: int
     weeks: List[List[int]]
+    stars: int
+
+    @property
+    def days(self) -> List[int]:
+        return [count for week in self.weeks for count in week]
+
+    @property
+    def active_days(self) -> int:
+        return sum(1 for count in self.days if count)
+
+    @property
+    def longest_streak(self) -> int:
+        longest = current = 0
+        for count in self.days:
+            current = current + 1 if count else 0
+            longest = max(longest, current)
+        return longest
 
 
 THEMES: Tuple[Theme, ...] = (
@@ -104,77 +107,8 @@ THEMES: Tuple[Theme, ...] = (
     ),
 )
 
-NOW_PROJECTS: Tuple[Project, ...] = (
-    Project(
-        slug="aikyat-mail",
-        name="Aikyat Mail",
-        text=(
-            "Search your inbox in plain English across Gmail, Outlook, Yahoo and any IMAP "
-            "account. The first version used one retriever and kept missing emails people "
-            "expected to find, so we replaced it."
-        ),
-    ),
-    Project(
-        slug="aikyat-chat",
-        name="Aikyat Chat",
-        text=(
-            "Pre-release. We nearly folded it into Mail. I argued to keep it separate, with a "
-            "widget inside Mail, because the AI agent that works across our products has to "
-            "live somewhere."
-        ),
-    ),
-    Project(
-        slug="reference-cards",
-        name="Reference cards",
-        text=(
-            "Cite an email in chat and the other person gets a live card, which opens with "
-            "their own permissions. Every new Aikyat product has to integrate this way."
-        ),
-    ),
-)
-
-BEFORE_PROJECTS: Tuple[Project, ...] = (
-    Project(
-        slug="moonlight",
-        name="MoonLight",
-        text=(
-            "Agent SDK from Automa, the startup I co-founded with Gautam. I led the product "
-            "and the agent loop, where the agent writes its own next action. Gautam published "
-            "it. It's sunset now because the big providers' own SDKs do more."
-        ),
-        public=True,
-    ),
-    Project(
-        slug="lv-outreach",
-        name="LV Outreach",
-        text=(
-            "Cold email tool that writes each email from the lead and your product docs. A "
-            "second model call rejects drafts with AI tells, like em dashes and filler "
-            "adjectives, and makes it try again."
-        ),
-        public=True,
-    ),
-    Project(
-        slug="facespace",
-        name="FaceSpace",
-        text=(
-            "200+ video streams on one GPU, using multiprocessing to get around NVIDIA's "
-            "single-process limit. My GPU funding request got rejected, so I found an RTX 3090 "
-            "on campus and won the admins over with a demo."
-        ),
-    ),
-    Project(
-        slug="berghain",
-        name="Berghain Challenge",
-        text=(
-            "70th of 1,330 on the Listen Labs leaderboard. Linear programming to predict "
-            "rejections, plus heuristics recalculated every 50 admits."
-        ),
-    ),
-)
-
 # Every moving part uses CSS animation so they share one clock, including when a tab loads in the background.
-HERO_MOTION_CSS: str = (
+GRAPH_MOTION_CSS: str = (
     ".lit{animation:ignite .22s linear both;}"
     "@keyframes ignite{from{fill:var(--e);}}"
     f".trace{{animation:walk {RUN_SECONDS}s linear both,settle .8s linear forwards;}}"
@@ -247,12 +181,6 @@ def fetch_languages(
         for edge in repository["languages"]["edges"]:
             name = edge["node"]["name"]
             sizes_by_name[name] = sizes_by_name.get(name, 0) + int(edge["size"])
-    return summarize_languages(sizes_by_name)
-
-
-def summarize_languages(
-    sizes_by_name: Dict[str, int],
-) -> List[LanguageStat]:
     visible = sorted(
         (item for item in sizes_by_name.items() if item[0] not in HIDDEN_LANGUAGES),
         key=lambda item: item[1],
@@ -271,7 +199,9 @@ def fetch_activity(
     weeks = [[day["contributionCount"] for day in week["contributionDays"]] for week in calendar["weeks"]]
     if not any(any(week) for week in weeks):
         raise RuntimeError("GitHub returned an empty contribution calendar.")
-    return Activity(total=calendar["totalContributions"], weeks=weeks)
+    repositories = graphql_user(token, STARS_QUERY)["repositories"]["nodes"]
+    stars = sum(int(repository["stargazerCount"]) for repository in repositories)
+    return Activity(total=calendar["totalContributions"], weeks=weeks, stars=stars)
 
 
 def svg_document(
@@ -299,8 +229,8 @@ def svg_document(
 
 
 def text_node(
-    x: int,
-    y: int,
+    x: float,
+    y: float,
     content: str,
     size: int,
     fill: str,
@@ -308,20 +238,9 @@ def text_node(
     tracking: float = 0.0,
 ) -> str:
     return (
-        f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{fill}" '
+        f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" font-weight="{weight}" fill="{fill}" '
         f'letter-spacing="{tracking}">{html.escape(content)}</text>'
     )
-
-
-def text_lines(
-    lines: List[str],
-    x: int,
-    y: int,
-    line_height: int,
-    size: int,
-    fill: str,
-) -> List[str]:
-    return [text_node(x, y + index * line_height, line, size, fill) for index, line in enumerate(lines)]
 
 
 def heat_color(
@@ -386,128 +305,52 @@ def run_graph(
     return nodes, int(pitch * 7)
 
 
-def activity_caption(
+def activity_stats(
+    activity: Activity,
+) -> List[Tuple[str, str]]:
+    return [
+        (f"{activity.total:,}", "contributions in the last year"),
+        (f"{activity.active_days}", "active days"),
+        (f"{activity.longest_streak} days", "longest streak"),
+        (f"{activity.stars:,}", "stars" if activity.stars != 1 else "star"),
+    ]
+
+
+def activity_label(
     activity: Activity,
 ) -> str:
-    # GitHub's private-contribution count depends on the token asking (the CI token gets 0), so no number here.
-    return f"My last year on GitHub. Most of these {activity.total:,} contributions are in private repos."
+    return ". ".join(f"{value} {label}" for value, label in activity_stats(activity)) + ". Contribution graph for the last year."
 
 
-def build_hero_desktop(
+def build_activity(
     activity: Activity,
-    theme: Theme,
-    font_data: str,
-) -> str:
-    size = 104
-    style = f'font-size="{size}" font-weight="650" letter-spacing="{-size * 0.03}"'
-    graph_y = 262
-    graph, graph_height = run_graph(activity.weeks, theme, graph_y, DESKTOP_WIDTH - 6, 3)
-    caption_y = graph_y + graph_height + 46
-    intro_lines = textwrap.wrap(INTRO, 72)
-    intro_y = caption_y + 66
-    return svg_document(
-        DESKTOP_WIDTH,
-        intro_y + (len(intro_lines) - 1) * 44 + 30,
-        f"{HEADLINE} {activity_caption(activity)} {INTRO}",
-        font_data,
-        [
-            f'<text x="0" y="98" {style} fill="{theme.accent}"><tspan fill="{theme.ink}">I\'m Ravi.</tspan> I\'m a PM who</text>',
-            f'<text x="0" y="216" {style} fill="{theme.accent}">builds AI agents.</text>',
-            *graph,
-            text_node(0, caption_y, activity_caption(activity), 26, theme.mute),
-            *text_lines(intro_lines, 0, intro_y, 44, 32, theme.ink),
-        ],
-        HERO_MOTION_CSS,
-    )
-
-
-def build_hero_mobile(
-    activity: Activity,
-    theme: Theme,
-    font_data: str,
-) -> str:
-    size = 78
-    tracking = -size * 0.03
-    graph_y = 304
-    graph, graph_height = run_graph(activity.weeks[-MOBILE_GRAPH_WEEKS:], theme, graph_y, MOBILE_WIDTH - 6, 4)
-    caption_y = graph_y + graph_height + 48
-    caption_lines = textwrap.wrap(activity_caption(activity), 48)
-    intro_y = caption_y + len(caption_lines) * 40 + 36
-    intro_lines = textwrap.wrap(INTRO, 44)
-    return svg_document(
-        MOBILE_WIDTH,
-        intro_y + (len(intro_lines) - 1) * 46 + 28,
-        f"{HEADLINE} {activity_caption(activity)} {INTRO}",
-        font_data,
-        [
-            text_node(0, 78, "I'm Ravi.", size, theme.ink, 650, tracking),
-            text_node(0, 168, "I'm a PM who", size, theme.accent, 650, tracking),
-            text_node(0, 258, "builds AI agents.", size, theme.accent, 650, tracking),
-            *graph,
-            *text_lines(caption_lines, 0, caption_y, 40, 29, theme.mute),
-            *text_lines(intro_lines, 0, intro_y, 46, 33, theme.ink),
-        ],
-        HERO_MOTION_CSS,
-    )
-
-
-def open_arrow(
-    x: int,
-    y: int,
-    size: int,
-    color: str,
-) -> str:
-    return (
-        f'<path d="M{x} {y} L{x + size} {y - size} M{x + size * 0.28:.1f} {y - size} L{x + size} {y - size} '
-        f'L{x + size} {y - size * 0.28:.1f}" fill="none" stroke="{color}" stroke-width="2.4" '
-        'stroke-linecap="round" stroke-linejoin="round"/>'
-    )
-
-
-def build_section_label(
-    label: str,
     theme: Theme,
     font_data: str,
     width: int,
-    size: int,
+    weeks: List[List[int]],
+    number_size: int,
+    label_size: int,
+    label_chars: int,
+    columns: int,
 ) -> str:
-    return svg_document(width, size + 34, label, font_data, [text_node(0, size + 16, label, size, theme.accent, 600)])
-
-
-def build_project_desktop(
-    project: Project,
-    theme: Theme,
-    font_data: str,
-) -> str:
-    baseline = 38
-    line_height = 37
-    lines = textwrap.wrap(project.text, DESKTOP_ROW_CHARS)
-    body = [
-        text_node(0, baseline, project.name, 27, theme.ink, 600),
-        *text_lines(lines, DESKTOP_ROW_TEXT_X, baseline, line_height, 26, theme.mute),
-    ]
-    if project.public:
-        body.append(open_arrow(250, baseline - 2, 13, theme.accent))
-    height = baseline + (len(lines) - 1) * line_height + 30
-    return svg_document(DESKTOP_WIDTH, height, f"{project.name}: {project.text}", font_data, body)
-
-
-def build_project_mobile(
-    project: Project,
-    theme: Theme,
-    font_data: str,
-) -> str:
-    text_y = 90
-    line_height = 41
-    lines = textwrap.wrap(project.text, MOBILE_ROW_CHARS)
-    body = [
-        text_node(0, 44, project.name, 33, theme.ink, 600),
-        *text_lines(lines, 0, text_y, line_height, 30, theme.mute),
-    ]
-    if project.public:
-        body.append(open_arrow(MOBILE_WIDTH - 20, 42, 15, theme.accent))
-    height = text_y + (len(lines) - 1) * line_height + 30
-    return svg_document(MOBILE_WIDTH, height, f"{project.name}: {project.text}", font_data, body)
+    column_width = width / columns
+    label_line_height = label_size + 8
+    stats = [(value, textwrap.wrap(label, label_chars)) for value, label in activity_stats(activity)]
+    label_rows = max(len(label_lines) for _, label_lines in stats)
+    stat_height = number_size + 18 + label_rows * label_line_height + 28
+    body: List[str] = []
+    for index, (value, label_lines) in enumerate(stats):
+        column_x = (index % columns) * column_width
+        number_y = number_size + (index // columns) * stat_height
+        body.append(text_node(column_x, number_y, value, number_size, theme.accent, 650, -number_size * 0.02))
+        for line_index, line in enumerate(label_lines):
+            label_y = number_y + label_size + 18 + line_index * label_line_height
+            body.append(text_node(column_x, label_y, line, label_size, theme.mute))
+    stat_rows = math.ceil(len(stats) / columns)
+    graph_y = stat_rows * stat_height + 12
+    graph, graph_height = run_graph(weeks, theme, graph_y, width - 6, 3 if width == DESKTOP_WIDTH else 4)
+    body.extend(graph)
+    return svg_document(width, graph_y + graph_height + 6, activity_label(activity), font_data, body, GRAPH_MOTION_CSS)
 
 
 def build_languages(
@@ -516,14 +359,15 @@ def build_languages(
     font_data: str,
     width: int,
     columns: int,
+    size: int,
 ) -> str:
-    bar_y = 66
+    bar_y = 0
     bar_height = 10
     gap = 3
-    legend_y = 122
-    row_height = 40
+    legend_y = 46 + size
+    row_height = size + 16
     usable_width = width - gap * (len(languages) - 1)
-    body = [text_node(0, 44, "Languages", 26, theme.accent, 600)]
+    body: List[str] = []
     cursor = 0.0
     for index, language in enumerate(languages):
         color = theme.language_colors[index]
@@ -532,14 +376,14 @@ def build_languages(
         cursor += segment_width + gap
         cell_x = (index % columns) * (width // columns)
         cell_y = legend_y + (index // columns) * row_height
-        body.append(f'<circle cx="{cell_x + 7}" cy="{cell_y - 8}" r="7" fill="{color}"/>')
+        body.append(f'<circle cx="{cell_x + 7}" cy="{cell_y - size / 3:.1f}" r="7" fill="{color}"/>')
         body.append(
-            f'<text x="{cell_x + 24}" y="{cell_y}" font-size="25" fill="{theme.ink}">{html.escape(language.name)} '
+            f'<text x="{cell_x + 24}" y="{cell_y}" font-size="{size}" fill="{theme.ink}">{html.escape(language.name)} '
             f'<tspan fill="{theme.mute}">{language.percent:.1f}%</tspan></text>'
         )
     summary = ", ".join(f"{item.name} {item.percent:.1f}%" for item in languages)
     rows = math.ceil(len(languages) / columns)
-    return svg_document(width, legend_y + rows * row_height, f"Languages: {summary}", font_data, body)
+    return svg_document(width, legend_y + (rows - 1) * row_height + 14, f"Languages: {summary}", font_data, body)
 
 
 def build_panels(
@@ -548,19 +392,13 @@ def build_panels(
     theme: Theme,
     font_data: str,
 ) -> Dict[str, str]:
-    panels: Dict[str, str] = {
-        f"hero-{theme.name}": build_hero_desktop(activity, theme, font_data),
-        f"hero-{theme.name}-mobile": build_hero_mobile(activity, theme, font_data),
-        f"languages-{theme.name}": build_languages(languages, theme, font_data, DESKTOP_WIDTH, 3),
-        f"languages-{theme.name}-mobile": build_languages(languages, theme, font_data, MOBILE_WIDTH, 2),
+    recent_weeks = activity.weeks[-MOBILE_GRAPH_WEEKS:]
+    return {
+        f"activity-{theme.name}": build_activity(activity, theme, font_data, DESKTOP_WIDTH, activity.weeks, 76, 25, 22, 4),
+        f"activity-{theme.name}-mobile": build_activity(activity, theme, font_data, MOBILE_WIDTH, recent_weeks, 72, 30, 18, 2),
+        f"languages-{theme.name}": build_languages(languages, theme, font_data, DESKTOP_WIDTH, 3, 25),
+        f"languages-{theme.name}-mobile": build_languages(languages, theme, font_data, MOBILE_WIDTH, 2, 30),
     }
-    for label, slug in (("Now", "now"), ("Before", "before")):
-        panels[f"{slug}-{theme.name}"] = build_section_label(label, theme, font_data, DESKTOP_WIDTH, 26)
-        panels[f"{slug}-{theme.name}-mobile"] = build_section_label(label, theme, font_data, MOBILE_WIDTH, 31)
-    for project in (*NOW_PROJECTS, *BEFORE_PROJECTS):
-        panels[f"{project.slug}-{theme.name}"] = build_project_desktop(project, theme, font_data)
-        panels[f"{project.slug}-{theme.name}-mobile"] = build_project_mobile(project, theme, font_data)
-    return panels
 
 
 def main() -> int:
