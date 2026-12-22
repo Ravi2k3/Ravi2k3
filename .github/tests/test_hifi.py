@@ -128,6 +128,44 @@ class PictureTest(unittest.TestCase):
                     self.assertLess(max(middles) - min(middles), 1)
 
 
+class BadgeTest(unittest.TestCase):
+    def badges(
+        self,
+        account: str,
+        size: str,
+    ) -> List[ElementTree.Element]:
+        """Pictures as large as a badge, which leaves out the base, the glass and the lamps."""
+        ring = next(mark for mark in PLANS[size]["marks"] if mark["slot"] == "language.0.ring")
+        pictures = ElementTree.fromstring(draw_hifi(ACCOUNTS[account], size, FONT)).iter(f"{SVG}image")
+        return [node for node in pictures if node.get("id") is None and float(node.get("width", "0")) < ring["radius"] * 2]
+
+    def test_a_badge_fills_its_cap_and_sits_in_the_middle(self) -> None:
+        for size in SIZES:
+            rings = [mark for mark in PLANS[size]["marks"] if mark["slot"].endswith(".ring")]
+            badges = self.badges("real", size)
+            self.assertEqual(len(badges), 6)
+            for badge, ring in zip(badges, rings):
+                across = float(badge.get("width", "0"))
+                with self.subTest(size=size, slot=ring["slot"]):
+                    self.assertAlmostEqual(float(badge.get("x", "0")) + across / 2, ring["x"], 1)
+                    self.assertAlmostEqual(float(badge.get("y", "0")) + across / 2, ring["y"], 1)
+                    self.assertLess(abs(across - ring["cap"] * 2), 3)
+
+    def test_a_language_without_a_badge_shows_its_first_letters(self) -> None:
+        shown = words(draw_hifi(ACCOUNTS["huge"], "wide", FONT))
+        self.assertEqual(len(self.badges("huge", "wide")), 1)
+        for letters in ("Ju", "Ob", "Vi", "Co", "Ma"):
+            self.assertIn(letters, shown)
+
+    def test_the_longest_percentage_fits_its_slot(self) -> None:
+        for size in SIZES:
+            place = next(text for text in PLANS[size]["texts"] if text["slot"] == "language.0.percent")
+            node = next(node for node in texts(draw_hifi(ACCOUNTS["one_of_each"], size, FONT)) if node.text == "100.0%")
+            start, end = span(node)
+            with self.subTest(size=size):
+                self.assertLessEqual(end - start, place["within"] + 0.1)
+
+
 class GaugeTest(unittest.TestCase):
     ring: Dict[str, Any] = {"x": 0, "y": 0, "radius": 100, "wide": 10, "color": "#ffffff"}
     knob: Dict[str, Any] = {"x": 0, "y": 0, "from": 1, "to": 2, "wide": 1, "color": "#000000"}

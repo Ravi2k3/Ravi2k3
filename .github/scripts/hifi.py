@@ -29,8 +29,10 @@ PIXEL_SHADE: float = 0.2
 # How much of a segment's step is lit. The rest is the gap below the next one.
 SEGMENT_FILL: float = 0.78
 # The gauges are open at the bottom and fill clockwise from the lower left. Degrees, anticlockwise from the right.
-GAUGE_START: float = 216.0
-GAUGE_SWEEP: float = 252.0
+GAUGE_START: float = 226.8
+GAUGE_SWEEP: float = 273.6
+# Thin digits look dimmer than the broad ring in the same colour, so they are mixed this far towards white to match by eye.
+DIGIT_LIFT: float = 0.32
 # Six colours, one per month, then the order starts again. A lamp's strength grows at each of these daily counts.
 HUES: int = 6
 LAMP_STEPS: Tuple[int, ...] = (1, 8, 19, 46)
@@ -102,6 +104,14 @@ def write_words(
         words[f"fact.{index}.value"] = value
         words.update({f"fact.{index}.label.{line}": text for line, text in enumerate(lines)})
     return words
+
+
+def lighten(
+    color: str,
+    share: float,
+) -> str:
+    channels = (int(color[index : index + 2], 16) for index in (1, 3, 5))
+    return "#" + "".join(f"{round(channel + (255 - channel) * share):02x}" for channel in channels)
 
 
 def kind_of(
@@ -188,19 +198,18 @@ def embed(
     return f"data:image/webp;base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
 
 
-def draw_logo(
+def draw_badge(
     language: Language,
     ring: Dict[str, Any],
-    scale: float,
+    across: float,
 ) -> str:
-    """The language's own logo, or its first letters for one that has not been rendered yet."""
+    """The language's badge under its glass cap, or its first letters for one that has not been rendered yet."""
     path = ART / f"logo-{language.name.lower().replace('+', 'p')}.webp"
-    x, y, half = ring["x"], ring["y"], (ring["radius"] - ring["wide"])
+    x, y = ring["x"], ring["y"]
     if path.is_file():
-        half = round(half / scale) * scale + scale / 2
-        return f'<image x="{x - half:.2f}" y="{y - half:.2f}" width="{half * 2:.2f}" height="{half * 2:.2f}" href="{embed(path)}"/>'
+        return f'<image x="{x - across / 2:.2f}" y="{y - across / 2:.2f}" width="{across:.2f}" height="{across:.2f}" href="{embed(path)}"/>'
     return (
-        f'<text x="{x:g}" y="{y + ring["radius"] * 0.2:.1f}" font-size="{ring["radius"] * 0.62:.1f}" font-weight="800" fill="#ffffff" '
+        f'<text x="{x:g}" y="{y + ring["cap"] * 0.28:.1f}" font-size="{ring["cap"] * 0.8:.1f}" font-weight="800" fill="#ffffff" '
         f'text-anchor="middle">{html.escape(language.name[:2])}</text>'
     )
 
@@ -277,19 +286,23 @@ def draw_hifi(
     marks: Dict[str, Dict[str, Any]] = {mark["slot"]: mark for mark in plan["marks"]}
     width, height = plan["width"], plan["height"]
     texts = [place for place in fit_rows(plan["texts"], words) if words.get(place["slot"])]
-    behind = {"total", "since", "month", "percent"}
+    behind = {"total", "since", "month"}
     screen, metal, percents = [], [], []  # type: List[str], List[str], List[str]
     for place in texts:
         kind = place["slot"].split(".")
+        if kind[-1] == "percent":
+            place = {**place, "color": lighten(place["color"], DIGIT_LIFT)}
         layer = percents if kind[-1] == "percent" else screen if kind[0] in behind else metal
         layer.append(draw_text(place, words[place["slot"]]))
 
     peak = max(month.count for month in stats.months)
     screen.extend(draw_bar(marks[f"month.{index}.bar"], month.count, peak, index) for index, month in enumerate(stats.months))
-    # Logos and lamps were rendered on the wide hi-fi, so the phone one scales them by the same parts' sizes.
-    logo_scale = marks["language.0.ring"]["radius"] / find_mark(plans["wide"], "language.0.ring")["radius"]
+    # Badges and lamps were rendered on the wide hi-fi, so the phone one scales them by the same parts' sizes.
+    badge_patch = plans["badgePatch"] * marks["language.0.ring"]["cap"] / find_mark(plans["wide"], "language.0.ring")["cap"]
     lights = "".join(draw_gauge(marks[f"language.{index}.ring"], language.percent, index) for index, language in enumerate(stats.languages))
-    logos = "".join(draw_logo(language, marks[f"language.{index}.ring"], logo_scale) for index, language in enumerate(stats.languages))
+    badges = "".join(draw_badge(language, marks[f"language.{index}.ring"], badge_patch) for index, language in enumerate(stats.languages))
+    # The numbers glow with the rings, as one light.
+    digits = "".join(percents)
     rows = [mark["y"] for slot, mark in marks.items() if slot.endswith(".ring")]
     reach = marks["language.0.ring"]["radius"] * 1.5
     pointers = "".join(draw_pointer(marks[f"knob.{index}"], language.percent, index) for index, language in enumerate(stats.languages))
@@ -317,7 +330,7 @@ def draw_hifi(
         f"{lamp_art}</defs>"
         f'<image width="{width}" height="{height}" href="{embed(ART / f"{size}-base.webp")}"/>'
         f'<g filter="url(#glow)">{"".join(screen)}</g><rect x="{pixels["x"]:g}" y="{pixels["y"]:g}" width="{pixels["wide"]:g}" height="{pixels["tall"]:g}" fill="url(#pixels)"/>'
-        f'<g filter="url(#spill)" opacity=".6">{lights}</g>{lights}{logos}{"".join(percents)}{lamps}'
+        f'<g filter="url(#spill)" opacity=".6">{lights}{digits}</g>{lights}{digits}{badges}{lamps}'
         f'<image width="{width}" height="{height}" href="{embed(ART / f"{size}-glass.webp")}"/>'
         f"{''.join(metal)}{pointers}</svg>"
     )
