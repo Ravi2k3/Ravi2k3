@@ -1,7 +1,8 @@
-"""Write live numbers onto the rendered hi-fi.
+"""Write live numbers into the rendered hi-fi.
 
-The empty hi-fi was rendered once in 3D, straight from the front, so everything that changes can be laid on top as
-plain text and shapes. `placement.json` came out of that render and says where each piece goes.
+The hi-fi was ray traced once, straight from the front, in two layers: everything behind the glass, and only what the
+glass adds on top. Numbers, gauges and lamps go between the two, so the reflections pass over them as they would in
+life. `placement.json` came out of the same render and says where each piece goes.
 """
 
 from __future__ import annotations
@@ -11,38 +12,43 @@ import html
 import json
 import math
 import re
+from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from font_widths import WIDTHS
-from model import Day, Stats
+from model import Day, Language, Stats
 
 ART: Path = Path(__file__).resolve().parent / "hifi"
 SIZES: Tuple[str, ...] = ("wide", "phone")
-PAGES: Tuple[str, ...] = ("dark", "light")
 
-# One pastel per month, in the order of the meters and knobs, then the order starts again.
-MONTH_COLORS: Tuple[str, ...] = ("#ffb6a6", "#ffe093", "#ace6bd", "#a8d5f6", "#cbb9f7", "#ffb8d4")
-MONTH_NAMES: Tuple[str, ...] = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 PEAK_COLOR: str = "#ffffff"
-# A day this strong reaches the edge of the record. Weaker days are lifted a little so they stay visible.
-STRONG_DAY: int = 170
-RAY_CURVE: float = 0.62
-# The needle swings one radian either side of upright, from 0 to 100 percent.
-NEEDLE_SWING: float = 1.0
-DAYS_IN_YEAR: int = 365
-# The 3D render drew small type a little wider than a browser does, so it is set slightly larger here to fill the same room.
+SEGMENTS: int = 9
+# How dark the gaps between the screen's pixels are. Any darker and the small print starts to break up.
+PIXEL_SHADE: float = 0.2
+# How much of a segment's step is lit. The rest is the gap below the next one.
+SEGMENT_FILL: float = 0.78
+# The gauges are open at the bottom and fill clockwise from the lower left. Degrees, anticlockwise from the right.
+GAUGE_START: float = 216.0
+GAUGE_SWEEP: float = 252.0
+# Six colours, one per month, then the order starts again. A lamp's strength grows at each of these daily counts.
+HUES: int = 6
+LAMP_STEPS: Tuple[int, ...] = (1, 8, 19, 46)
+MONTH_COLORS: Tuple[str, ...] = ("#ffd3c6", "#fff0bd", "#d3f4da", "#d2ebff", "#e4daff", "#ffdaea")
+DAYS_IN_WEEK: int = 7
+# The renderer sets small type a little wider than a browser does, so it is drawn slightly larger here to fill the same room.
 SMALL_TYPE_GROWTH: float = 1.07
+FULL_SIZE_SLOTS: Tuple[str, ...] = ("total", "language.#.percent")
 # Neighbouring month counts keep a gap, so each may fill only this share of its column.
 MONTH_FILL: float = 0.9
-# Space between a fact and its label where they share a line, as a share of the fact's size.
-FACT_GAP: float = 0.34
+# Clear space kept between a month's name and the edge of its panel, in lamp spacings.
+NAME_MARGIN: float = 0.8
 
 STYLE: str = (
-    ".spin{animation:spin 3.4s cubic-bezier(.13,.72,.16,1) both}@keyframes spin{from{transform:rotate(-540deg)}}"
-    ".bar{transform-box:fill-box;transform-origin:bottom;animation:rise .9s cubic-bezier(.2,.9,.3,1.15) both}@keyframes rise{from{transform:scaleY(0)}}"
-    ".needle{animation:swing 1.5s cubic-bezier(.3,1.7,.5,1) both}@keyframes swing{from{transform:rotate(var(--rest))}}"
-    "@media (prefers-reduced-motion:reduce){.spin,.bar,.needle{animation:none}}"
+    ".seg,.week{animation:on .35s both}@keyframes on{from{opacity:0}40%{opacity:1}55%{opacity:.35}}"
+    ".ring{stroke-dasharray:1 2;animation:fill 1.5s cubic-bezier(.3,.8,.3,1) both}@keyframes fill{from{stroke-dashoffset:1}}"
+    ".hand{animation:turn 1.5s cubic-bezier(.3,.8,.3,1) both}@keyframes turn{from{transform:rotate(var(--rest))}}"
+    "@media (prefers-reduced-motion:reduce){.seg,.week,.ring,.hand{animation:none}}"
 )
 
 
@@ -67,48 +73,41 @@ def text_width(
 def write_words(
     stats: Stats,
 ) -> Dict[str, str]:
-    """What each place on the hi-fi should say. Long labels exist both whole and split over two lines."""
-    busiest = stats.busiest_day
-    words = {
-        "total": f"{stats.total:,}",
-        "since": f"{plural(stats.total, 'contribution')} since {stats.since}",
-        "fact.0.value": f"{busiest.count:,}" if busiest else "0",
-        "fact.0.label": f"busiest day, {busiest.when.day} {busiest.when:%B}" if busiest else "busiest day",
-        "fact.1.value": stats.busiest_weekday or "None yet",
-        "fact.1.label": "busiest weekday",
-        "fact.2.value": f"{stats.typical_day:,}",
-        "fact.2.label": "on a typical active day",
-    }
+    """What each place on the hi-fi should say."""
+    words = {"total": f"{stats.total:,}", "since": f"{plural(stats.total, 'contribution')} since {stats.since}"}
     for index, month in enumerate(stats.months):
         words[f"month.{index}.name"], words[f"month.{index}.count"] = month.name, str(month.count)
     for index, language in enumerate(stats.languages):
         words[f"language.{index}.name"], words[f"language.{index}.percent"] = language.name, f"{language.percent:.1f}%"
-    fields = (
+    work = (
         (stats.commits, plural(stats.commits, "commit")),
         (stats.repositories, plural(stats.repositories, "repository", "repositories")),
         (stats.pull_requests, plural(stats.pull_requests, "pull request")),
         (stats.issues, plural(stats.issues, "issue")),
         (stats.stars, plural(stats.stars, "star")),
         (stats.active_days, plural(stats.active_days, "active day")),
-        (stats.day_streak, "day streak"),
-        (stats.best_streak, "day best streak"),
     )
-    for index, (count, label) in enumerate(fields):
+    for index, (count, label) in enumerate(work):
         words[f"field.{index}.value"], words[f"field.{index}.label.0"] = f"{count:,}", label
+    busiest = stats.busiest_day
+    days = (
+        (f"{stats.day_streak:,}", ("day streak",)),
+        (f"{stats.best_streak:,}", ("best streak",)),
+        (f"{busiest.count if busiest else 0:,}", ("most in a day",)),
+        (f"{busiest.when.day} {busiest.when:%b}" if busiest else "None", ("busiest day",)),
+        (stats.busiest_weekday[:3] if stats.busiest_weekday else "None", ("busiest", "weekday")),
+        (f"{stats.typical_day:,}", ("typical", "active day")),
+    )
+    for index, (value, lines) in enumerate(days):
+        words[f"fact.{index}.value"] = value
+        words.update({f"fact.{index}.label.{line}": text for line, text in enumerate(lines)})
     return words
 
 
-def split_labels(
-    words: Dict[str, str],
-    slots: Sequence[str],
-) -> Dict[str, str]:
-    """Where the hi-fi has room for a second line, move the label's last word onto it."""
-    split = dict(words)
-    for slot in slots:
-        if slot.endswith(".label.1"):
-            first = f"{slot[:-1]}0"
-            split[first], split[slot] = words[first].rsplit(" ", 1)
-    return split
+def kind_of(
+    slot: str,
+) -> str:
+    return re.sub(r"\d+", "#", slot)
 
 
 def fit_rows(
@@ -116,14 +115,14 @@ def fit_rows(
     words: Dict[str, str],
 ) -> List[Dict[str, Any]]:
     """Size the text to its room. Pieces of the same kind shrink together, so a row never mixes sizes."""
-    grown = [{**place, "size": place["size"] * (1 if place["slot"] == "total" else SMALL_TYPE_GROWTH)} for place in places]
+    grown = [{**place, "size": place["size"] * (1 if kind_of(place["slot"]) in FULL_SIZE_SLOTS else SMALL_TYPE_GROWTH)} for place in places]
     scales: Dict[str, float] = {}
     for place in grown:
-        kind = re.sub(r"\d+", "#", place["slot"])
+        kind = kind_of(place["slot"])
         room = (place["within"] or math.inf) * (MONTH_FILL if kind.startswith("month.") else 1)
         width = text_width(words.get(place["slot"], ""), place["size"], place["weight"], place["spacing"])
         scales[kind] = min(scales.get(kind, 1), room / width if width else 1)
-    return [{**place, "size": place["size"] * scales[re.sub(r"\d+", "#", place["slot"])]} for place in grown]
+    return [{**place, "size": place["size"] * scales[kind_of(place["slot"])]} for place in grown]
 
 
 def draw_text(
@@ -137,127 +136,188 @@ def draw_text(
     )
 
 
-def follow_facts(
-    places: Sequence[Dict[str, Any]],
-    words: Dict[str, str],
-) -> List[Dict[str, Any]]:
-    """Where a fact and its label share a line, start the label after the fact, however long it is today."""
-    by_slot = {place["slot"]: place for place in places}
-    moved: List[Dict[str, Any]] = []
-    for place in places:
-        value = by_slot.get(place["slot"].replace(".label", ".value")) if place["slot"].startswith("fact.") else None
-        if value and value is not place and value["y"] == place["y"]:
-            width = text_width(words[value["slot"]], value["size"], value["weight"], value["spacing"])
-            place = {**place, "x": round(value["x"] + width + value["size"] * FACT_GAP, 1)}
-        moved.append(place)
-    return moved
-
-
 def draw_bar(
     place: Dict[str, Any],
     count: int,
     peak: int,
     order: int,
 ) -> str:
-    tall = max(place["least"], place["tall"] * count / peak if peak else 0)
-    color = PEAK_COLOR if count and count == peak else place["color"]
-    return (
-        f'<rect class="bar" style="animation-delay:{0.5 + order * 0.06:.2f}s" x="{place["x"] - place["wide"] / 2:.2f}" y="{place["y"] - tall:.2f}" '
-        f'width="{place["wide"]:g}" height="{tall:.2f}" fill="{color}"/>'
+    """A month as a stack of lit segments. Any month with work in it lights at least one."""
+    lit = max(1, round(SEGMENTS * count / peak)) if count else 0
+    step = place["tall"] / SEGMENTS
+    color = PEAK_COLOR if count == peak else place["color"]
+    return "".join(
+        f'<rect class="seg" style="animation-delay:{0.3 + order * 0.05 + segment * 0.05:.2f}s" x="{place["x"] - place["wide"] / 2:.2f}" '
+        f'y="{place["y"] - (segment + SEGMENT_FILL) * step:.2f}" width="{place["wide"]:g}" height="{step * SEGMENT_FILL:.2f}" fill="{color}"/>'
+        for segment in range(lit)
     )
 
 
-def draw_needle(
+def draw_gauge(
     place: Dict[str, Any],
     percent: float,
     order: int,
 ) -> str:
-    turn = math.degrees(-NEEDLE_SWING + 2 * NEEDLE_SWING * percent / 100)
-    rest = -math.degrees(NEEDLE_SWING) - turn
+    """Light in the gauge's slot."""
+    x, y, radius = place["x"], place["y"], place["radius"]
+    sweep = GAUGE_SWEEP * min(max(percent, 0.1), 100) / 100
+    points = [(x + radius * math.cos(math.radians(angle)), y - radius * math.sin(math.radians(angle))) for angle in (GAUGE_START, GAUGE_START - sweep)]
+    path = f"M{points[0][0]:.2f} {points[0][1]:.2f}A{radius:g} {radius:g} 0 {int(sweep > 180)} 1 {points[1][0]:.2f} {points[1][1]:.2f}"
     return (
-        f'<g transform="translate({place["x"]:g} {place["y"]:g}) rotate({turn:.2f})"><path class="needle" style="--rest:{rest:.1f}deg;animation-delay:{0.7 + order * 0.09:.2f}s" '
-        f'd="M0 {-place["from"]:g}V{-place["to"]:g}" stroke="{place["color"]}" stroke-width="{place["wide"]:g}" stroke-linecap="round"/></g>'
+        f'<path class="ring" pathLength="1" style="animation-delay:{0.5 + order * 0.1:.1f}s" d="{path}" '
+        f'stroke="{place["color"]}" stroke-width="{place["wide"]:g}" stroke-linecap="round" fill="none"/>'
     )
 
 
-def year_turn(
-    day: Day,
-) -> float:
-    """How far round the record a day sits, in degrees, with 1 January at the top."""
-    return min(day.when.timetuple().tm_yday - 1, DAYS_IN_YEAR - 1) / DAYS_IN_YEAR * 360
-
-
-def tint(
-    color: str,
-    light: Sequence[float],
-) -> str:
-    """Colour as it looks printed on the record, under the scene's own light."""
-    parts = (min(255, round(int(color[index : index + 2], 16) * light[index // 2])) for index in (1, 3, 5))
-    return "#" + "".join(f"{part:02x}" for part in parts)
-
-
-def draw_record(
+def draw_pointer(
     place: Dict[str, Any],
-    days: Sequence[Day],
-    light: Sequence[float],
+    percent: float,
+    order: int,
 ) -> str:
-    rays: Dict[int, List[str]] = {}
-    for day in days:
-        if day.count:
-            reach = place["from"] + place["least"] + place["reach"] * (min(day.count, STRONG_DAY) / STRONG_DAY) ** RAY_CURVE
-            turn = math.radians(year_turn(day))
-            across, up = math.sin(turn), -math.cos(turn)
-            rays.setdefault(day.when.month - 1, []).append(f"M{across * place['from']:.1f} {up * place['from']:.1f}L{across * reach:.1f} {up * reach:.1f}")
-    nodes = [
-        f'<path d="{"".join(lines)}" stroke="{tint(MONTH_COLORS[month % len(MONTH_COLORS)], light)}" stroke-width="{place["wide"]:g}" stroke-linecap="round"/>'
-        for month, lines in sorted(rays.items())
-    ]
-    for month, name in enumerate(MONTH_NAMES):
-        turn = (month + 0.5) * 30
-        flip = 180 if math.cos(math.radians(turn)) < 0 else 0
-        nodes.append(
-            f'<text transform="rotate({turn:g}) translate(0 {-place["names"]:g}) rotate({flip})" y="{place["size"] * 0.34:.1f}" font-size="{place["size"]:g}" '
-            f'font-weight="700" text-anchor="middle" fill="{tint(MONTH_COLORS[month % len(MONTH_COLORS)], light)}">{name}</text>'
-        )
-    return f'<g transform="translate({place["x"]:g} {place["y"]:g})"><g class="spin">{"".join(nodes)}</g></g>'
+    """A knob's pointer, standing where its gauge's light ends."""
+    turned = GAUGE_SWEEP * percent / 100
+    return (
+        f'<g transform="translate({place["x"]:g} {place["y"]:g}) rotate({turned - GAUGE_START:.2f})"><path class="hand" style="--rest:{-turned:.1f}deg;animation-delay:{0.5 + order * 0.1:.1f}s" '
+        f'd="M{place["from"]:g} 0H{place["to"]:g}" stroke="{place["color"]}" stroke-width="{place["wide"]:g}" stroke-linecap="round"/></g>'
+    )
+
+
+def embed(
+    path: Path,
+) -> str:
+    return f"data:image/webp;base64,{base64.b64encode(path.read_bytes()).decode('ascii')}"
+
+
+def draw_logo(
+    language: Language,
+    ring: Dict[str, Any],
+    scale: float,
+) -> str:
+    """The language's own logo, or its first letters for one that has not been rendered yet."""
+    path = ART / f"logo-{language.name.lower().replace('+', 'p')}.webp"
+    x, y, half = ring["x"], ring["y"], (ring["radius"] - ring["wide"])
+    if path.is_file():
+        half = round(half / scale) * scale + scale / 2
+        return f'<image x="{x - half:.2f}" y="{y - half:.2f}" width="{half * 2:.2f}" height="{half * 2:.2f}" href="{embed(path)}"/>'
+    return (
+        f'<text x="{x:g}" y="{y + ring["radius"] * 0.2:.1f}" font-size="{ring["radius"] * 0.62:.1f}" font-weight="800" fill="#ffffff" '
+        f'text-anchor="middle">{html.escape(language.name[:2])}</text>'
+    )
+
+
+def lamp_level(
+    count: int,
+) -> int:
+    return sum(1 for step in LAMP_STEPS if count >= step)
+
+
+def place_days(
+    days: Sequence[Day],
+) -> List[Tuple[int, int, Day]]:
+    """Each day's column and row: a week to a column, Sunday on top, the oldest week first."""
+    first = days[0].when
+    sunday = first - timedelta(days=first.isoweekday() % DAYS_IN_WEEK)
+    return [(*divmod((day.when - sunday).days, DAYS_IN_WEEK), day) for day in days]
+
+
+def draw_lamps(
+    grid: Dict[str, Any],
+    names: Dict[str, Any],
+    days: Sequence[Tuple[int, int, Day]],
+    first_week: int,
+    weeks: int,
+    patch: float,
+) -> str:
+    pitch, columns, nodes = grid["pitch"], {}, []  # type: float, Dict[int, List[str]], List[str]
+    size = names["size"] * SMALL_TYPE_GROWTH
+    end = -math.inf
+    for week, weekday, day in days:
+        column = week - first_week
+        if not 0 <= column < weeks:
+            continue
+        level = lamp_level(day.count)
+        if level:
+            x, y = grid["x"] + column * pitch - patch / 2, grid["y"] + weekday * pitch - patch / 2
+            columns.setdefault(week, []).append(f'<use href="#lamp{(day.when.month - 1) % HUES}{level}" x="{x:.1f}" y="{y:.1f}"/>')
+        if day.when.day == 1:
+            # Named over the first full week of the month, unless that would run off the panel or into the last name.
+            width = text_width(f"{day.when:%b}", size, 700, 0)
+            x = min(names["x"] + (column + (1 if weekday else 0)) * pitch, names["x"] + names["right"] - NAME_MARGIN * pitch - width)
+            if x > end:
+                nodes.append(f'<text x="{x:.1f}" y="{names["y"]:g}" font-size="{size:.4g}" font-weight="700" fill="{MONTH_COLORS[(day.when.month - 1) % HUES]}">{day.when:%b}</text>')
+                end = x + width
+    nodes.extend(f'<g class="week" style="animation-delay:{0.4 + week * 0.035:.2f}s">{"".join(lamps)}</g>' for week, lamps in sorted(columns.items()))
+    return "".join(nodes)
 
 
 def describe(
     stats: Stats,
 ) -> str:
     words = write_words(stats)
-    fields = ", ".join(f"{words[f'field.{index}.value']} {words[f'field.{index}.label.0']}" for index in range(8))
+    counts = ", ".join(f"{words[f'field.{index}.value']} {words[f'field.{index}.label.0']}" for index in range(6))
     months = ", ".join(f"{month.name} {month.count:,}" for month in stats.months)
     languages = ", ".join(f"{language.name} {language.percent:.1f}%" for language in stats.languages)
-    return f"{words['total']} {words['since']}. {fields}. {months}. {languages}."
+    return f"{words['total']} {words['since']}. {counts}, {stats.day_streak} day streak, best streak {stats.best_streak} days. {months}. {languages}."
+
+
+def find_mark(
+    plan: Dict[str, Any],
+    slot: str,
+) -> Optional[Dict[str, Any]]:
+    return next((mark for mark in plan["marks"] if mark["slot"] == slot), None)
 
 
 def draw_hifi(
     stats: Stats,
     size: str,
-    page: str,
     font_data: str,
 ) -> str:
-    plan = json.loads((ART / "placement.json").read_text(encoding="utf-8"))[f"{size}-{page}"]
-    light = json.loads((ART / "record-light.json").read_text(encoding="utf-8"))[page]
-    picture = base64.b64encode((ART / f"hifi-{size}-{page}.webp").read_bytes()).decode("ascii")
-    words = split_labels(write_words(stats), [place["slot"] for place in plan["texts"]])
-    peak = max(month.count for month in stats.months)
-    nodes = [draw_text(place, words[place["slot"]]) for place in follow_facts(fit_rows(plan["texts"], words), words) if words.get(place["slot"])]
-    for place in plan["marks"]:
-        kind, _, rest = place["slot"].partition(".")
-        order = int(rest.split(".")[0]) if rest else 0
-        if kind == "month":
-            nodes.append(draw_bar(place, stats.months[order].count, peak, order))
-        elif kind == "language" and order < len(stats.languages):
-            nodes.append(draw_needle(place, stats.languages[order].percent, order))
-        elif kind == "record":
-            nodes.append(draw_record(place, stats.days, light))
+    plans = json.loads((ART / "placement.json").read_text(encoding="utf-8"))
+    plan, words = plans[size], write_words(stats)
+    marks: Dict[str, Dict[str, Any]] = {mark["slot"]: mark for mark in plan["marks"]}
     width, height = plan["width"], plan["height"]
+    texts = [place for place in fit_rows(plan["texts"], words) if words.get(place["slot"])]
+    behind = {"total", "since", "month", "percent"}
+    screen, metal, percents = [], [], []  # type: List[str], List[str], List[str]
+    for place in texts:
+        kind = place["slot"].split(".")
+        layer = percents if kind[-1] == "percent" else screen if kind[0] in behind else metal
+        layer.append(draw_text(place, words[place["slot"]]))
+
+    peak = max(month.count for month in stats.months)
+    screen.extend(draw_bar(marks[f"month.{index}.bar"], month.count, peak, index) for index, month in enumerate(stats.months))
+    # Logos and lamps were rendered on the wide hi-fi, so the phone one scales them by the same parts' sizes.
+    logo_scale = marks["language.0.ring"]["radius"] / find_mark(plans["wide"], "language.0.ring")["radius"]
+    lights = "".join(draw_gauge(marks[f"language.{index}.ring"], language.percent, index) for index, language in enumerate(stats.languages))
+    logos = "".join(draw_logo(language, marks[f"language.{index}.ring"], logo_scale) for index, language in enumerate(stats.languages))
+    rows = [mark["y"] for slot, mark in marks.items() if slot.endswith(".ring")]
+    reach = marks["language.0.ring"]["radius"] * 1.5
+    pointers = "".join(draw_pointer(marks[f"knob.{index}"], language.percent, index) for index, language in enumerate(stats.languages))
+
+    wide_lamps, days = find_mark(plans["wide"], "lamps.0"), place_days(stats.days)
+    lamp_patch = plans["lampPatch"] * marks["lamps.0"]["radius"] / wide_lamps["radius"]
+    lamps, first_week = "", 0
+    for index, weeks in enumerate(plan["weeks"]):
+        lamps += draw_lamps(marks[f"lamps.{index}"], marks[f"lampnames.{index}"], days, first_week, weeks, lamp_patch)
+        first_week += weeks
+    used = sorted({((day.when.month - 1) % HUES, lamp_level(day.count)) for day in stats.days if day.count})
+    lamp_art = "".join(f'<image id="lamp{hue}{level}" width="{lamp_patch:.2f}" height="{lamp_patch:.2f}" href="{embed(ART / f"lamp-{hue}-{level}.webp")}"/>' for hue, level in used)
+
+    pixels = marks["pixels"]
+    pitch, gap = pixels["pitch"], pixels["gap"]
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
         f'aria-label="{html.escape(describe(stats), quote=True)}"><style>'
         f"@font-face{{font-family:'Google Sans Flex';src:url(data:font/woff2;base64,{font_data}) format('woff2');font-weight:100 900}}"
-        f"text{{font-family:'Google Sans Flex',system-ui,-apple-system,sans-serif}}{STYLE}</style>"
-        f'<image width="{width}" height="{height}" href="data:image/webp;base64,{picture}"/>{"".join(nodes)}</svg>'
+        f"text{{font-family:'Google Sans Flex',system-ui,-apple-system,sans-serif}}{STYLE}</style><defs>"
+        f'<filter id="glow" x="-5%" y="-10%" width="110%" height="120%"><feGaussianBlur stdDeviation="{pitch * 1.6:.1f}" result="soft"/>'
+        f'<feComponentTransfer in="soft" result="dim"><feFuncA type="linear" slope=".55"/></feComponentTransfer><feMerge><feMergeNode in="dim"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+        f'<filter id="spill" filterUnits="userSpaceOnUse" x="0" y="{min(rows) - reach:.0f}" width="{width}" height="{max(rows) - min(rows) + reach * 2:.0f}"><feGaussianBlur stdDeviation="{marks["language.0.ring"]["wide"] * 0.9:.1f}"/></filter>'
+        f'<pattern id="pixels" x="{pixels["x"]:g}" y="{pixels["y"]:g}" width="{pitch:g}" height="{pitch:g}" patternUnits="userSpaceOnUse"><path d="M0 0H{pitch:g}V{gap:g}H{gap:g}V{pitch:g}H0Z" fill-opacity="{PIXEL_SHADE}"/></pattern>'
+        f"{lamp_art}</defs>"
+        f'<image width="{width}" height="{height}" href="{embed(ART / f"{size}-base.webp")}"/>'
+        f'<g filter="url(#glow)">{"".join(screen)}</g><rect x="{pixels["x"]:g}" y="{pixels["y"]:g}" width="{pixels["wide"]:g}" height="{pixels["tall"]:g}" fill="url(#pixels)"/>'
+        f'<g filter="url(#spill)" opacity=".6">{lights}</g>{lights}{logos}{"".join(percents)}{lamps}'
+        f'<image width="{width}" height="{height}" href="{embed(ART / f"{size}-glass.webp")}"/>'
+        f"{''.join(metal)}{pointers}</svg>"
     )

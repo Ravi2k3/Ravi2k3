@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the profile hi-fi from live GitHub numbers: dark and light, wide and phone."""
+"""Draw the profile hi-fi from live GitHub numbers: a wide one and one for phones."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from github import fetch_stats
-from hifi import PAGES, SIZES, draw_hifi
+from hifi import SIZES, draw_hifi
 from model import Stats
 
 FONT_PATH: Path = Path(__file__).resolve().parent / "google-sans-flex.b64"
@@ -32,8 +32,7 @@ def write_pictures(
     font_data = read_font(FONT_PATH)
     folder.mkdir(parents=True, exist_ok=True)
     for size in SIZES:
-        for page in PAGES:
-            (folder / f"hifi-{size}-{page}.svg").write_text(f"{draw_hifi(stats, size, page, font_data)}\n", encoding="utf-8")
+        (folder / f"hifi-{size}.svg").write_text(f"{draw_hifi(stats, size, font_data)}\n", encoding="utf-8")
 
 
 def main() -> int:
