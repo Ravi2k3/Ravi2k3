@@ -18,7 +18,8 @@ sys.path[:0] = [str(HERE.parent / "scripts"), str(HERE)]
 from github import find_habits, last_days, last_months, measure_streaks, rank_languages  # noqa: E402
 from hifi import ART, GAUGE_START, GAUGE_SWEEP, SEGMENTS, SIZES, draw_bar, draw_gauge, draw_hifi, draw_pointer, lamp_level, place_days, text_width  # noqa: E402
 from model import Day  # noqa: E402
-from samples import ACCOUNTS  # noqa: E402
+from motion import BLUE_AT, CORAL_AT, MAIN_AT, MAIN_TAKES, SCREEN_AT, STATS_AT, STYLE, TEST_AT, TEST_TAKES, WAKE_AT  # noqa: E402
+from samples import ACCOUNTS, REAL  # noqa: E402
 
 SVG: str = "{http://www.w3.org/2000/svg}"
 FONT: str = "AA=="
@@ -34,7 +35,12 @@ def texts(
 def words(
     picture: str,
 ) -> List[str]:
-    return [node.text or "" for node in texts(picture)]
+    """Everything written on the hi-fi, with the digits the total's reels come to rest on read as one number."""
+    nodes = texts(picture)
+    reels = [node for node in nodes if node.get("class") == "reel"]
+    resting = [(float(row.get("x", "0")), row.text or "") for reel in reels for row in list(reel.iter(f"{SVG}tspan"))[:1]]
+    commas = [(float(node.get("x", "0")), ",") for node in nodes if node.text == ","]
+    return [node.text or "" for node in nodes] + ["".join(character for _, character in sorted(resting + commas))]
 
 
 def span(
@@ -175,8 +181,8 @@ class GaugeTest(unittest.TestCase):
         percent: float,
     ) -> float:
         """The direction the light stops at, in degrees, anticlockwise from the right."""
-        x, y = re.findall(r"1 ([-\d.]+) ([-\d.]+)\"", draw_gauge(self.ring, percent, 0))[0]
-        return math.degrees(math.atan2(-float(y), float(x))) % 360
+        light = float(re.findall(r'stroke-dasharray="([\d.]+) ', draw_gauge(self.ring, percent, 0))[0])
+        return (GAUGE_START - GAUGE_SWEEP * light / 100) % 360
 
     def test_the_pointer_stands_where_the_light_ends(self) -> None:
         for percent in (1.1, 25.1, 50, 63.2, 100):
@@ -196,6 +202,59 @@ class GaugeTest(unittest.TestCase):
 
     def test_lamp_strengths(self) -> None:
         self.assertEqual([lamp_level(count) for count in (0, 1, 7, 8, 18, 19, 45, 46, 900)], [0, 1, 1, 2, 2, 3, 3, 4, 4])
+
+
+class OdometerTest(unittest.TestCase):
+    def test_digits_never_touch_as_they_roll(self) -> None:
+        for account in ("real", "huge"):
+            for size in SIZES:
+                place = next(text for text in PLANS[size]["texts"] if text["slot"] == "total")
+                reels = [node for node in texts(draw_hifi(ACCOUNTS[account], size, FONT)) if node.get("class") == "reel"]
+                middles = [float(next(reel.iter(f"{SVG}tspan")).get("x", "0")) for reel in reels]
+                widest = max(text_width(digit, float(reels[0].get("font-size", "0")), place["weight"], 0) for digit in "0123456789")
+                with self.subTest(account=account, size=size):
+                    # Letters carry a little space on both sides, which the number's tight setting may use up.
+                    self.assertGreater(min(after - before for before, after in zip(middles, middles[1:])), widest * 0.93)
+
+    def test_every_reel_starts_at_zero_and_rests_on_its_digit(self) -> None:
+        reels = [node for node in texts(draw_hifi(REAL, "wide", FONT)) if node.get("class") == "reel"]
+        rows = [[row.text for row in reel.iter(f"{SVG}tspan")] for reel in reels]
+        self.assertEqual("".join(row[0] or "" for row in rows), str(REAL.total))
+        self.assertEqual({row[-1] for row in rows}, {"0"})
+
+
+class OpeningTest(unittest.TestCase):
+    def ends(
+        self,
+        picture: str,
+    ) -> List[float]:
+        """When each animation on a piece of the picture is over, for those that carry their own delay."""
+        return [float(delay) for delay in re.findall(r"animation-delay:([\d.]+)s", picture)]
+
+    def test_the_acts_follow_each_other(self) -> None:
+        acts = [CORAL_AT, BLUE_AT, MAIN_AT, MAIN_AT + MAIN_TAKES, WAKE_AT, SCREEN_AT, TEST_AT, TEST_AT + TEST_TAKES, STATS_AT]
+        self.assertEqual(acts, sorted(acts))
+
+    def test_it_comes_to_rest_and_stays_there(self) -> None:
+        for size in SIZES:
+            picture = draw_hifi(REAL, size, FONT)
+            with self.subTest(size=size):
+                self.assertNotIn("infinite", picture)
+                self.assertNotIn("iteration", picture)
+                self.assertLess(max(self.ends(picture)), STATS_AT + 2)
+
+    def test_no_real_number_shows_before_the_third_act(self) -> None:
+        for node in texts(draw_hifi(REAL, "wide", FONT)):
+            start = re.search(r"animation-delay:([\d.]+)s", node.get("style", ""))
+            if (node.text or "").rstrip("%").replace(",", "").replace(".", "").isdigit():
+                with self.subTest(number=node.text):
+                    self.assertIsNotNone(start)
+                    self.assertGreaterEqual(float(start.group(1)) if start else 0, STATS_AT)
+
+    def test_without_motion_only_the_finished_hifi_is_left(self) -> None:
+        self.assertIn("prefers-reduced-motion:reduce){*{animation:none!important}", STYLE)
+        for passing in (".asleep,.halo{opacity:0", ".test{opacity:0}", ".dark,.room{display:none}"):
+            self.assertIn(passing, STYLE)
 
 
 class NumbersTest(unittest.TestCase):
