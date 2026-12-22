@@ -18,7 +18,7 @@ sys.path[:0] = [str(HERE.parent / "scripts"), str(HERE)]
 from github import find_habits, last_days, last_months, measure_streaks, rank_languages  # noqa: E402
 from hifi import ART, GAUGE_START, GAUGE_SWEEP, SEGMENTS, SIZES, draw_bar, draw_gauge, draw_hifi, draw_pointer, lamp_level, place_days, text_width  # noqa: E402
 from model import Day  # noqa: E402
-from motion import BLUE_AT, CORAL_AT, MAIN_AT, MAIN_TAKES, SCREEN_AT, STATS_AT, STYLE, TEST_AT, TEST_TAKES, WAKE_AT  # noqa: E402
+from motion import BLUE_AT, BLUE_TAKES, CORAL_AT, SCREEN_AT, STATS_AT, STYLE, TEST_AT, TEST_TAKES, WAKE_AT  # noqa: E402
 from samples import ACCOUNTS, REAL  # noqa: E402
 
 SVG: str = "{http://www.w3.org/2000/svg}"
@@ -232,7 +232,7 @@ class OpeningTest(unittest.TestCase):
         return [float(delay) for delay in re.findall(r"animation-delay:([\d.]+)s", picture)]
 
     def test_the_acts_follow_each_other(self) -> None:
-        acts = [CORAL_AT, BLUE_AT, MAIN_AT, MAIN_AT + MAIN_TAKES, WAKE_AT, SCREEN_AT, TEST_AT, TEST_AT + TEST_TAKES, STATS_AT]
+        acts = [CORAL_AT, BLUE_AT, BLUE_AT + BLUE_TAKES, WAKE_AT, SCREEN_AT, TEST_AT, TEST_AT + TEST_TAKES, STATS_AT]
         self.assertEqual(acts, sorted(acts))
 
     def test_it_comes_to_rest_and_stays_there(self) -> None:
@@ -250,6 +250,13 @@ class OpeningTest(unittest.TestCase):
                 with self.subTest(number=node.text):
                     self.assertIsNotNone(start)
                     self.assertGreaterEqual(float(start.group(1)) if start else 0, STATS_AT)
+
+    def test_the_pale_labels_wait_until_the_machine_wakes(self) -> None:
+        for node in texts(draw_hifi(REAL, "wide", FONT)):
+            if node.text in ("commits", "Python", "busiest day", "active days"):
+                start = re.search(r"animation-delay:([\d.]+)s", node.get("style", ""))
+                with self.subTest(label=node.text):
+                    self.assertGreaterEqual(float(start.group(1)) if start else 0, SCREEN_AT)
 
     def test_without_motion_only_the_finished_hifi_is_left(self) -> None:
         self.assertIn("prefers-reduced-motion:reduce){*{animation:none!important}", STYLE)

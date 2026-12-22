@@ -22,6 +22,7 @@ from motion import (
     BAR_GAP,
     GAUGE_GAP,
     GAUGE_TAKES,
+    LABEL_GAP,
     LAMP_GAP,
     PRINT_GAP,
     SCREEN_AT,
@@ -315,13 +316,15 @@ def entrance(
     piece: str,
     order: int,
 ) -> str:
-    """How a piece of text comes in. Names are there from the start, and only the numbers wait for the third act."""
+    """How a piece of text comes in. The labels on the metal light up as the machine wakes, and the numbers wait for the third act."""
     if piece == "percent":
         return f' class="flicker" style="{delay(STATS_AT + order * GAUGE_GAP + GAUGE_TAKES * GAUGE_LANDS)}"'
     if piece == "count":
         return f' class="flicker" style="{delay(STATS_AT + order * BAR_GAP + 0.3)}"'
     if piece == "value":
         return f' class="print" style="{delay(STATS_AT + 0.2 + (order + (3 if part == "fact" else 0)) * PRINT_GAP)}"'
+    if part in ("language", "field", "fact"):
+        return f' class="flicker" style="{delay(SCREEN_AT + order * LABEL_GAP)}"'
     return ""
 
 
@@ -398,7 +401,7 @@ def draw_hifi(
         first_week += weeks
     used = {((day.when.month - 1) % HUES, lamp_level(day.count)) for day in stats.days if day.count}
     lamp_art = "".join(f'<image id="lamp{hue}{level}" width="{lamp_patch:.2f}" height="{lamp_patch:.2f}" href="{embed(ART / f"lamp-{hue}-{level}.webp")}"/>' for hue, level in sorted(used))
-    room = draw_room(width, height, {name: embed(ART / f"{size}-{name}.webp") for name in ("dark", "coral", "blue")})
+    room = draw_room(width, height, {name: embed(ART / f"{size}-{name}.webp") for name in ("dark", "coral")})
 
     pixels = marks["pixels"]
     pitch, gap = pixels["pitch"], pixels["gap"]
@@ -409,6 +412,8 @@ def draw_hifi(
         f"text{{font-family:'Google Sans Flex',system-ui,-apple-system,sans-serif}}{STYLE}{bar_frames}</style><defs>"
         f'<filter id="glow" x="-5%" y="-10%" width="110%" height="120%"><feGaussianBlur stdDeviation="{pitch * 1.6:.1f}" result="soft"/>'
         f'<feComponentTransfer in="soft" result="dim"><feFuncA type="linear" slope=".55"/></feComponentTransfer><feMerge><feMergeNode in="dim"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
+        f'<filter id="backlit" x="-2%" y="-2%" width="104%" height="104%"><feGaussianBlur stdDeviation="{pitch * 1.3:.1f}" result="soft"/>'
+        f'<feComponentTransfer in="soft" result="dim"><feFuncA type="linear" slope=".16"/></feComponentTransfer><feMerge><feMergeNode in="dim"/><feMergeNode in="SourceGraphic"/></feMerge></filter>'
         f'<filter id="spill" filterUnits="userSpaceOnUse" x="0" y="{min(rows) - reach:.0f}" width="{width}" height="{max(rows) - min(rows) + reach * 2:.0f}"><feGaussianBlur stdDeviation="{marks["language.0.ring"]["wide"] * 0.9:.1f}"/></filter>'
         f'<pattern id="pixels" x="{pixels["x"]:g}" y="{pixels["y"]:g}" width="{pitch:g}" height="{pitch:g}" patternUnits="userSpaceOnUse"><path d="M0 0H{pitch:g}V{gap:g}H{gap:g}V{pitch:g}H0Z" fill-opacity="{PIXEL_SHADE}"/></pattern>'
         f"{lamp_art}</defs>"
@@ -417,5 +422,5 @@ def draw_hifi(
         f'<g class="flicker" style="{delay(SCREEN_AT)}"><g filter="url(#glow)">{"".join(screen)}</g></g><rect x="{pixels["x"]:g}" y="{pixels["y"]:g}" width="{pixels["wide"]:g}" height="{pixels["tall"]:g}" fill="url(#pixels)"/>'
         f'<g filter="url(#spill)" opacity=".6">{lights}{digits}</g>{lights}{digits}{lamps}'
         f'<image class="main" width="{width}" height="{height}" href="{embed(ART / f"{size}-glass.webp")}"/>'
-        f"{''.join(metal)}{pointers}</svg>"
+        f'<g filter="url(#backlit)">{"".join(metal)}</g>{pointers}</svg>'
     )

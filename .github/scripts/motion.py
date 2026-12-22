@@ -9,19 +9,19 @@ from __future__ import annotations
 from typing import Any, Dict, List, Sequence, Tuple
 
 # All times are in seconds from the moment the picture appears.
-# Act 1: the room's lights fall on a machine that is still switched off.
+# Act 1: a coral light and then a blue one fall on a machine that is still switched off.
 CORAL_AT: float = 0.2
-BLUE_AT: float = 0.65
-MAIN_AT: float = 1.1
-MAIN_TAKES: float = 0.75
+BLUE_AT: float = 0.8
+BLUE_TAKES: float = 0.55
 # Act 2: it breathes twice and stays lit, then everything on it runs to full and back to zero.
-WAKE_AT: float = 2.0
+WAKE_AT: float = 1.6
 WAKE_TAKES: float = 2.0
-SCREEN_AT: float = 3.0
-TEST_AT: float = 3.6
+SCREEN_AT: float = 2.55
+LABEL_GAP: float = 0.06
+TEST_AT: float = 3.2
 TEST_TAKES: float = 1.3
 # Act 3: the real numbers.
-STATS_AT: float = 5.1
+STATS_AT: float = 4.7
 ROLL_TAKES: float = 1.1
 ROLL_GAP: float = 0.16
 BAR_GAP: float = 0.05
@@ -54,10 +54,10 @@ def gauge_frames(
 
 STYLE: str = (
     "@keyframes flicker{0%{opacity:0}16%{opacity:.75}28%{opacity:.12}44%{opacity:.95}58%{opacity:.4}}"
-    "@keyframes fade{from{opacity:0}}@keyframes hide{to{visibility:hidden}}"
+    "@keyframes hide{to{visibility:hidden}}"
     ".flicker{animation:flicker .45s both}"
-    f".room{{animation:flicker .5s both,hide 0s {MAIN_AT + MAIN_TAKES:.2f}s forwards}}.dark{{animation:hide 0s {MAIN_AT + MAIN_TAKES:.2f}s forwards}}"
-    f".main{{animation:fade {MAIN_TAKES}s {MAIN_AT}s ease-out both}}"
+    f".room{{animation:flicker .5s {CORAL_AT}s both,hide 0s {BLUE_AT + BLUE_TAKES:.2f}s forwards}}.dark{{animation:hide 0s {BLUE_AT + BLUE_TAKES:.2f}s forwards}}"
+    f".main{{animation:flicker {BLUE_TAKES}s {BLUE_AT}s both}}"
     # Two breaths, the second deeper, and it stays awake. The glow around each light swells with them.
     "@keyframes wake{0%{opacity:1}30%{opacity:.3}52%{opacity:.85}82%{opacity:0;visibility:visible}100%{opacity:0;visibility:hidden}}"
     "@keyframes swell{0%{opacity:0}30%{opacity:.6}52%{opacity:.08}82%{opacity:1;visibility:visible}100%{opacity:0;visibility:hidden}}"
@@ -87,11 +87,9 @@ def draw_room(
     height: float,
     pictures: Dict[str, str],
 ) -> str:
-    """Act 1, before the main light: a black shape, then the coral light on it, then the blue one."""
-    frame, covered = f'width="{width}" height="{height}"', MAIN_AT + MAIN_TAKES
-    return f'<image class="dark" {frame} href="{pictures["dark"]}"/>' + "".join(
-        f'<image class="room" style="animation-delay:{start:.2f}s,{covered:.2f}s" {frame} href="{pictures[name]}"/>' for name, start in (("coral", CORAL_AT), ("blue", BLUE_AT))
-    )
+    """The start of act 1: a black shape, then the coral light on it. The blue light comes with the full picture, which covers both."""
+    frame = f'width="{width}" height="{height}"'
+    return f'<image class="dark" {frame} href="{pictures["dark"]}"/><image class="room" {frame} href="{pictures["coral"]}"/>'
 
 
 def draw_halos(
